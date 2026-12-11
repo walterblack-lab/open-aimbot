@@ -301,19 +301,42 @@ MODULES["ui/bridge.lua"] = (function()
         MouseButton3 = "MMB",
     }
 
+    -- Roblox enum names are camelCase: RightShift, LeftControl, MouseButton2.
+    -- Uppercasing before the lookup -- which an earlier version of this function
+    -- did -- turns "RightShift" into "RIGHTSHIFT" and matches nothing, so the
+    -- control silently fell back to "Q".
+    local function enumFromName(enumType, name)
+        if typeof(name) ~= "string" or #name == 0 or not enumType then return nil end
+
+        local ok, item = pcall(function() return enumType[name] end)
+        if ok and typeof(item) == "EnumItem" then return item end
+
+        local okItems, items = pcall(function() return enumType:GetEnumItems() end)
+        if okItems and typeof(items) == "table" then
+            local want = string.upper(name)
+            for _, candidate in ipairs(items) do
+                if string.upper(candidate.Name) == want then return candidate end
+            end
+        end
+
+        return nil
+    end
+
+    Bridge.EnumFromName = enumFromName
+
     -- "RMB" -> Enum.UserInputType.MouseButton2 ; "Q" -> Enum.KeyCode.Q
     function Bridge.KeyToInput(key)
+        if typeof(key) == "EnumItem" then return key end
         if typeof(key) ~= "string" or #key == 0 then return nil end
 
         local mouse = MOUSE_KEYS[string.upper(key)]
-        if mouse and Enum.UserInputType[mouse] then
-            return Enum.UserInputType[mouse]
+        if mouse then
+            local item = enumFromName(Enum.UserInputType, mouse)
+            if item then return item end
         end
 
-        key = string.upper(key)
-        if Enum.KeyCode[key] then return Enum.KeyCode[key] end
-        if Enum.UserInputType[key] then return Enum.UserInputType[key] end
-        return nil
+        return enumFromName(Enum.KeyCode, key)
+            or enumFromName(Enum.UserInputType, key)
     end
 
     -- Enum.KeyCode.Q -> "Q" ; Enum.UserInputType.MouseButton2 -> "RMB"
@@ -343,13 +366,23 @@ MODULES["ui/bridge.lua"] = (function()
     -- shows and centers its window.
     function Bridge:Window(opts)
         opts = opts or {}
+
+        -- Rayfield's own string branch does `string.upper(name)` and then looks up
+        -- `Enum.KeyCode[name]`, so camelCase keys ("RightShift", "LeftControl")
+        -- cannot resolve and it raises "ToggleUIKeybind must be a valid KeyCode".
+        -- Hand it an EnumItem instead: that branch reads .Name with no mangling.
+        local toggle = Bridge.KeyToInput(opts.toggleKey)
+        if typeof(toggle) ~= "EnumItem" or toggle.EnumType ~= Enum.KeyCode then
+            toggle = Enum.KeyCode.K
+        end
+
         self.Window = self.Rayfield:CreateWindow({
             Name                  = opts.title or "Window",
             Icon                  = opts.icon,
             Theme                 = opts.theme or "Default",
             LoadingTitle          = opts.title,
             LoadingSubtitle       = "Interface",
-            ToggleUIKeybind       = opts.toggleKey or "K",
+            ToggleUIKeybind       = toggle,
             KeySystem             = false,
             DisableBuildWarnings  = true,
             ConfigurationSaving   = {
@@ -969,6 +1002,7 @@ do
 
     UI = {
         Version        = "2.0.0",
+        Bridge         = Bridge,
         Caps           = Bridge.DetectCapabilities(),
         Elements       = Bridge.Elements,
         Lists          = {},
@@ -1182,7 +1216,12 @@ do
                                         pcall(function() InterfaceManager:ExportSettings() end)
                                     end
 
-                                    if id == "AimKey" or string.sub(id, -3) == "Key" then
+                                    -- Keys that drive gameplay must become EnumItems
+                                    -- (source.lua compares them with Input.KeyCode /
+                                    -- Input.UserInputType). UI keys stay strings in
+                                    -- UISettings, which is the shape the rest of the
+                                    -- file expects.
+                                    if not Control.ui and (id == "AimKey" or string.sub(id, -3) == "Key") then
                                         local input = Bridge.KeyToInput(Value)
                                         if input then Configuration[id] = input end
                                     end
