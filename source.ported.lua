@@ -1126,6 +1126,35 @@ do
         Configuration[control.id] = value
     end
 
+    --! Input sanitising ----------------------------------------------------------
+    -- Two settings are read straight into APIs that reject the wrong type, and one
+    -- decides whether the render loop can be created at all. A saved .ttwizz from
+    -- the Fluent build can carry anything, so validate before use.
+
+    local RENDER_MODES = { Heartbeat = true, RenderStepped = true, Stepped = true }
+
+    local function sanitiseSettings()
+        -- source.lua line 2430: RunService[UISettings.RenderingMode]:Connect(...)
+        -- A name RunService does not have is nil, so that line throws AFTER the menu
+        -- has already been drawn -- window visible, aimbot and every handler after
+        -- it dead. This is the only setting that can take the whole script down.
+        local mode = UISettings.RenderingMode
+        if typeof(mode) ~= "string" or not RENDER_MODES[mode] then
+            UISettings.RenderingMode = "RenderStepped"
+        end
+
+        -- IsInGroup() needs an integer; a text input yields a string. The product
+        -- compares these directly (source.lua line 1913), so "0" would throw.
+        for _, id in ipairs({ "WhitelistedGroup", "BlacklistedGroup" }) do
+            local value = Configuration[id]
+            if typeof(value) == "string" then
+                Configuration[id] = tonumber(value) or 0
+            elseif typeof(value) ~= "number" then
+                Configuration[id] = 0
+            end
+        end
+    end
+
     for _, TabSpec in ipairs(SCHEMA) do
         for _, SectionSpec in ipairs(TabSpec.sections) do
             for _, Control in ipairs(SectionSpec.controls) do
@@ -1159,6 +1188,8 @@ do
             end
         end
     end
+
+    sanitiseSettings()
 
     --! Button behaviour ----------------------------------------------------------
     -- Rayfield saves the config automatically on every element change (verified:
@@ -1471,6 +1502,79 @@ do
         Fluent.Unloaded = true
         Bridge.Unloaded = true
     end)
+
+    --! Live inspection -----------------------------------------------------------
+    -- Everything above is local to this chunk, so from another script (or the
+    -- executor console) there was previously no way to see why the aimbot was not
+    -- engaging. This publishes a handle to the same tables the script uses, so
+    -- state can be read and corrected at runtime:
+    --
+    --     print(getgenv().OpenAimbot:Report())
+    --     getgenv().OpenAimbot.Configuration.Aimbot = true
+
+    do
+        local Runtime = {
+            Configuration = Configuration,
+            UISettings    = UISettings,
+            UI            = UI,
+            Fluent        = Fluent,
+            Bridge        = Bridge,
+        }
+
+        local AIM_GATES = {
+            "Aimbot", "AimMode", "AimKey", "AimPart", "FoVCheck", "FoVRadius",
+            "AliveCheck", "TeamCheck", "FriendCheck", "FollowCheck",
+            "VerifiedBadgeCheck", "WallCheck", "WaterCheck", "MagnitudeCheck",
+            "TransparencyCheck", "IgnoredPlayersCheck", "TargetPlayersCheck",
+            "WhitelistedGroupCheck", "BlacklistedGroupCheck", "PremiumCheck",
+            "OnePressAimingMode", "OffAimbotAfterKill", "SilentAimChance",
+        }
+
+        local function describe(value)
+            if typeof(value) == "EnumItem" then
+                return tostring(value.Name) .. " <" .. tostring(value.EnumType) .. ">"
+            elseif typeof(value) == "Color3" then
+                return "Color3"
+            elseif typeof(value) == "table" then
+                local parts = {}
+                for i, v in ipairs(value) do parts[i] = tostring(v) end
+                return "{" .. table.concat(parts, ", ") .. "}"
+            end
+            return tostring(value)
+        end
+
+        -- Every condition that can stop the aim loop from engaging, in the order
+        -- source.lua checks them.
+        function Runtime:Report()
+            local lines = { "Open Aimbot " .. tostring(UI.Version), "" }
+
+            for _, key in ipairs(AIM_GATES) do
+                lines[#lines + 1] = string.format("  %-22s %s", key,
+                    describe(Configuration[key]))
+            end
+
+            lines[#lines + 1] = ""
+            lines[#lines + 1] = string.format("  %-22s %s", "RenderingMode",
+                tostring(UISettings.RenderingMode))
+
+            local mode = UISettings.RenderingMode
+            lines[#lines + 1] = string.format("  %-22s %s", "RunService[mode]",
+                typeof(RunService[mode]) == "RBXScriptSignal" and "valid" or "NIL -- render loop cannot start")
+
+            lines[#lines + 1] = string.format("  %-22s %s", "Rayfield loaded",
+                typeof(Fluent) == "table" and not Fluent.Unloaded and "yes" or "no")
+            lines[#lines + 1] = string.format("  %-22s %s", "Drawing available",
+                tostring(getfenv().Drawing ~= nil))
+            lines[#lines + 1] = string.format("  %-22s %s", "mousemoverel",
+                tostring(getfenv().mousemoverel ~= nil))
+            lines[#lines + 1] = string.format("  %-22s %s", "Session time",
+                string.format("%.1fs", os.clock()))
+
+            return table.concat(lines, "\n")
+        end
+
+        getgenv().OpenAimbot = Runtime
+    end
 
 end
 
