@@ -398,6 +398,44 @@ MODULES["ui/bridge.lua"] = (function()
         return self.Window:CreateTab(name, icon)
     end
 
+    --! Themes --------------------------------------------------------------------
+    -- Rayfield's ChangeTheme does `SelectedTheme = Library.Theme[name]` with no
+    -- guard. An unknown name leaves SelectedTheme = nil, and since ModifyTheme
+    -- pcalls the whole thing, the caller sees no error -- but every subsequent
+    -- colour assignment in the library fails with "Color3 expected, got nil" and
+    -- element creation dies. So a theme name must never reach it unvalidated.
+
+    function Bridge:ThemeNames()
+        local names = {}
+        if typeof(self.Rayfield.Theme) == "table" then
+            for name in next, self.Rayfield.Theme do
+                if typeof(name) == "string" then table.insert(names, name) end
+            end
+        end
+        table.sort(names)
+        return names
+    end
+
+    function Bridge:IsValidTheme(name)
+        if typeof(name) ~= "string" or #name == 0 then return false end
+        local themes = self.Rayfield.Theme
+        return typeof(themes) == "table"
+           and typeof(themes[name]) == "table"
+    end
+
+    -- Returns the theme actually applied, so callers can persist the correction.
+    function Bridge:SetTheme(window, name)
+        window = window or self.Window
+        local target = self:IsValidTheme(name) and name or "Default"
+
+        local ok = pcall(function() window:ModifyTheme(target) end)
+        if not ok and target ~= "Default" then
+            pcall(function() window:ModifyTheme("Default") end)
+            return "Default"
+        end
+        return target
+    end
+
     function Bridge:Section(tab, name)
         tab:CreateSection(name)
         return tab
@@ -1076,7 +1114,13 @@ do
     local function seed(control)
         local value = control.default
         if control.ui then
-            UISettings[control.id] = value ~= nil and value or UISettings[control.id]
+            -- Do NOT clobber an already-imported value. InterfaceManager:ImportSettings()
+            -- runs BEFORE this block, so writing the schema default unconditionally
+            -- would silently discard the user's saved Theme / MinimizeKey /
+            -- RenderingMode on every launch.
+            if value ~= nil and UISettings[control.id] == nil then
+                UISettings[control.id] = value
+            end
             return
         end
         Configuration[control.id] = value
@@ -1161,21 +1205,25 @@ do
     --! Build ---------------------------------------------------------------------
 
     local function build()
+        -- Validate BEFORE the window exists. CreateWindow applies its Theme through
+        -- a pcall with a fallback to 'Default', so it self-heals; ModifyTheme does
+        -- not -- a bad name there leaves Rayfield's SelectedTheme nil and every
+        -- later colour assignment fails ("Color3 expected, got nil"), which is
+        -- exactly why the window opened with no buttons.
+        --
+        -- UISettings.Theme can be a Fluent name ("VSC Dark High Contrast") from an
+        -- older UISettings.ttwizz, or even a non-string. IsValidTheme rejects both.
+        local wantedTheme = Bridge:IsValidTheme(UISettings.Theme) and UISettings.Theme or "Default"
+        UISettings.Theme = wantedTheme
+
         local Window = Bridge:Window({
             title      = "Open Aimbot " .. UI.Version,
             toggleKey  = UISettings.MinimizeKey or "K",
+            theme      = wantedTheme,
             configName = "OpenAimbot",
         })
 
-        local themeValues = {}
-        for name in next, Rayfield.Theme do
-            table.insert(themeValues, name)
-        end
-        table.sort(themeValues)
-
-        if UISettings.Theme and UISettings.Theme ~= "" then
-            pcall(function() Window:ModifyTheme(UISettings.Theme) end)
-        end
+        UI.ThemeNames = Bridge:ThemeNames()
 
         for _, TabSpec in ipairs(SCHEMA) do
             local visible = 0
@@ -1211,7 +1259,10 @@ do
 
                                     if Control.ui then
                                         if id == "Theme" then
-                                            pcall(function() Window:ModifyTheme(Value) end)
+                                            -- Validate: an unknown name nils out
+                                            -- Rayfield's SelectedTheme for the rest
+                                            -- of the session.
+                                            UISettings.Theme = Bridge:SetTheme(Window, Value)
                                         end
                                         pcall(function() InterfaceManager:ExportSettings() end)
                                     end
@@ -1242,7 +1293,7 @@ do
                                 elseif kind == "dropdown" then
                                     local values
                                     if Control.valuesFrom == "themes" then
-                                        values = themeValues
+                                        values = UI.ThemeNames
                                     elseif typeof(Control.values) == "function" then
                                         values = Control.values(UI.Caps)
                                     else
@@ -1347,7 +1398,7 @@ do
         Address       = tostring(UI.PremiumGroupId),
         PremiumGroupId = UI.PremiumGroupId,
         Theme         = UISettings.Theme or "Default",
-        Themes        = themeValues,
+        Themes        = UI.ThemeNames,
         Options       = {},
         MinimizeKey   = UISettings.MinimizeKey or "K",
         Version       = UI.Version,
@@ -1400,9 +1451,9 @@ do
     end
 
     function Fluent:SetTheme(name)
-        Fluent.Theme = name
-        UISettings.Theme = name
-        pcall(function() Window:ModifyTheme(name) end)
+        local applied = Bridge:SetTheme(Window, name)
+        Fluent.Theme     = applied
+        UISettings.Theme = applied
         pcall(function() InterfaceManager:ExportSettings() end)
     end
 
